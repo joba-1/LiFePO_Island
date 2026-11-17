@@ -49,7 +49,7 @@ Layout, top to bottom:
      The row **Reserve policy** shows the level of the battery reserve policy
      (normal, load cut, sleep schedule, critical) with the last event as text
      ([spec-protection.md](spec-protection.md)); a tooltip says what is enforced.
-     Below that **BMS limits**: the protection thresholds stored in the BMS
+   * **BMS limits** (own card): the protection thresholds stored in the BMS
      (cell/pack under and over voltage with release voltage and delay, second
      cell level, current and temperature limits, balancer, the voltages the
      BMS maps to 0 … 100 % SoC) and how long ago they were read. They are not
