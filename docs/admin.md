@@ -48,6 +48,26 @@ Server hosts (syslog, MQTT, InfluxDB, NTP) are changed without a rebuild, see
 curl -u admin:$PW -X POST http://nat2:8080/api/netconfig -d influxHost=influx
 ```
 
+## BMS under voltage protection (5.2.0)
+
+Read, check, write (admin password; the ESP answers only while awake, see Deep sleep in
+[spec-protection.md](spec-protection.md): write within the 3 minute window, the BMS needs 30 s between accesses):
+
+```bash
+curl -u admin:$PW -H 'Origin: http://nat2:8080' -X POST http://nat2:8080/api/bmsparam            # read first
+sleep 31
+curl -u admin:$PW -H 'Origin: http://nat2:8080' -X POST http://nat2:8080/api/bmsset \
+     -d cellUvp=2.95 -d cellUvpRelease=3.2 -d cellUvpHigh=2.8 -d packUvp=11.6 -d packUvpRelease=12.6 -d dryRun=1
+# same without dryRun=1 writes it; add -d confirm=1 if the lowest cell is below the new cellUvp
+```
+
+Do it with the pack above the new cut-off, otherwise the BMS cuts the discharge FET at once. The charger's own
+supply and the ESP are not behind that FET (observed 2026-12-02: the ESP stayed up with the FET off).
+**First use on the real BMS:** the save command (`0x2828`) and the RAM semantics of register writes come from the
+bms-tools register map and have only been tested against a fake BMS. Try `dryRun=1`, then a small change (the
+delay, `cellUvpDelay=3`), read again with `POST /api/bmsparam` and once more after a BMS reset (pack disconnected
+for a minute) before relying on it.
+
 ## Monitoring and troubleshooting
 
 ### No data in Grafana

@@ -22,6 +22,7 @@ Runs on the host, no hardware. Covers the header-only logic in `include/`:
 | `test_protection` | `Protection.h` | reserve ladder: margin, debounce, hysteresis, sleep delay, critical, unknown data holds the level, cell voltage witness with sag correction, counter offset (learned at a voltage cut, release waits, cleared when full), persisted state (round trip, garbage after power-on rejected, restart keeps the cut) |
 | `test_idleoff` | `IdleOff.h` | idle switch-off: off after the time, pulsing idle counts as idle, use keeps it on and restarts the window, load off / stale data, 0 = never, limits |
 | `test_bmsparam` | `BmsParam.h` | BMS settings JSON (volts, amps, °C, `[limit, release]` pairs, balancer bits, unread document), Influx line, truncation |
+| `test_bmswrite` | `BmsWrite.h` | what `POST /api/bmsset` accepts: number parsing, ranges of the fields in the request, relations for the final values (also untouched fields), cell count scales the pack limits, the proposal of 2026-12-02 (2.95 / 3.20 / 2.80 V, 11.6 / 12.6 V), list of changes as JSON and text, truncation |
 | `test_hadiscovery` | `HaDiscovery.h` | message count, exact payloads, **every message ≤ 480 bytes** (worst-case names, 32 cells, 8 NTCs), unique keys, migration targets exist |
 
 Also build every firmware env that is in use:

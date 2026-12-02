@@ -230,6 +230,75 @@ def test_bmsparam(base, broker, topic, influx, db, admin_password, read_only):
     check("BmsParam point arrives in InfluxDB", n >= 1, n)
 
 
+def test_bmsset(base, admin_password):
+    """POST /api/bmsset on a simulated BMS only: never run against a real island by script (it writes the BMS)."""
+    print("\n-- BMS under voltage settings (simulated BMS) --")
+    locked = get_json(base, "/api/netstatus")[1]["device"].get("adminLock", False)
+    if locked and not admin_password:
+        print("SKIP BMS settings write (device is locked: pass --admin-password)")
+        return
+    auth = ("admin:" + admin_password) if locked else None
+
+    def post(data, timeout=30):
+        status, body, _ = http(base, "/api/bmsset", data, timeout=timeout, auth=auth)
+        return status, (json.loads(body) if body[:1] == b"{" else {})
+
+    def params():
+        return json.loads(http(base, "/api/bmsparam")[1])
+
+    good = {"cellUvp": "2.95", "cellUvpRelease": "3.2", "cellUvpHigh": "2.8", "packUvp": "11.6", "packUvpRelease": "12.6",
+            "cellUvpDelay": "3"}
+    stock = {"cellUvp": "2.5", "cellUvpRelease": "2.7", "cellUvpHigh": "2.3", "packUvp": "9", "packUvpRelease": "10",
+             "cellUvpDelay": "2"}
+
+    if locked:
+        status, _, _ = http(base, "/api/bmsset", dict(good))
+        check("POST /api/bmsset without login -> 401", status == 401, status)
+
+    # rejected before anything is written
+    status, r = post({})
+    check("no field -> 400", status == 400 and not r.get("ok"), r.get("msg"))
+    status, r = post({"cellUVP": "2.95"})
+    check("unknown field (typo) -> 400", status == 400 and "Unknown" in r.get("msg", ""), r.get("msg"))
+    status, r = post({"cellUvp": "abc"})
+    check("not a number -> 400", status == 400, r.get("msg"))
+    status, r = post({"cellUvp": "2.4", "dryRun": "1"})
+    check("cellUvp below 2.5 V -> 422", status == 422 and "2.50" in r.get("msg", ""), r.get("msg"))
+    status, r = post({"cellUvp": "2.95", "dryRun": "1"})
+    check("release too close to cellUvp -> 422", status == 422 and "100 mV" in r.get("msg", ""), r.get("msg"))
+    status, r = post({"packUvp": "9", "dryRun": "1", "cellUvp": "2.95", "cellUvpRelease": "3.2"})
+    check("pack level below 2.5 V per cell -> 422", status == 422, r.get("msg"))
+
+    # dry run: valid, nothing changes
+    before = params()
+    status, r = post(dict(good, dryRun="1"))
+    check("dry run of the proposal -> 200, 6 changes", status == 200 and r.get("ok") and r.get("dryRun") and len(r.get("changes", [])) == 6,
+          r.get("msg"))
+    check("a dry run leaves the settings alone", params().get("cellUvp") == before.get("cellUvp"), params().get("cellUvp"))
+
+    # real write (the 30 s limit counts from the read)
+    time.sleep(31)
+    t0 = time.time()
+    status, r = post(good)
+    p = r.get("params", {})
+    check("write -> 200 and read back", status == 200 and r.get("ok") and "read back" in r.get("msg", ""), r.get("msg"))
+    check("the write takes seconds (factory mode)", time.time() - t0 > 1, round(time.time() - t0, 1))
+    check("new levels are in the answer", p.get("cellUvp", {}).get("V") == 2.95 and p["cellUvp"]["releaseV"] == 3.2 and
+          p["cellUvp"]["highV"] == 2.8 and p["cellUvp"]["delayS"] == 3, p.get("cellUvp"))
+    check("pack levels are in the answer", p.get("packUvp", {}).get("V") == 11.6 and p["packUvp"]["releaseV"] == 12.6, p.get("packUvp"))
+    check("everything else is untouched", all(p.get(k) == before.get(k) for k in ("cellOvp", "packOvp", "dischargeOcpA", "tempC",
+          "socTableMv", "designAh", "shuntMOhm", "cells")), "cellOvp/packOvp/limits")
+    check("GET shows the new levels", params().get("cellUvp", {}).get("V") == 2.95, params().get("cellUvp"))
+    status, r = post(dict(good))
+    check("a second access within 30 s is refused -> 429", status == 429 and "30 s" in r.get("msg", ""), r.get("msg"))
+    time.sleep(31)
+    status, r = post(dict(good))
+    check("the same values again -> 200, nothing to change", status == 200 and r.get("ok") and "Nothing to change" in r.get("msg", ""), r.get("msg"))
+    time.sleep(31)
+    status, r = post(dict(stock))
+    check("back to the simulator's stock values", status == 200 and r.get("params", {}).get("cellUvp", {}).get("V") == 2.5, r.get("msg"))
+
+
 def test_reserve(base, admin_password=""):
     """Battery reserve policy on the simulator: hold the state of charge, watch the levels (bench timers)."""
     def level():
@@ -430,6 +499,7 @@ def main():
     test_influx(base, a.influx, a.db)
     test_bmsparam(base, a.mqtt, topic, a.influx, a.db, a.admin_password, a.read_only or a.no_sim)
     if not a.no_sim and not a.read_only:
+        test_bmsset(base, a.admin_password)
         test_reserve(base, a.admin_password)
         test_idle_off(base, a.admin_password)
 

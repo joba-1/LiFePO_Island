@@ -21,6 +21,7 @@ Specification: docs/spec.md (and docs/spec-*.md)
 // Pure logic, unit tested natively (pio test -e native). Included before the
 // device libraries: esmart3.h/jbdbms.h leave #pragma pack(2) active.
 #include "BmsParam.h"
+#include "BmsWrite.h"
 #include "Faults.h"
 #include "InfluxBatch.h"
 #include "LiveJson.h"
@@ -1167,6 +1168,22 @@ bool json_BmsParam(char *json, size_t maxlen) {
     return BmsParam::writeJson(json, maxlen, have_bmsparam, ageS, jbdSettings);
 }
 
+// Settings as read from the BMS (or read back after a write): page data, syslog, MQTT (retained), InfluxDB
+void publish_bms_params(const JbdBms::Settings_t &data) {
+    jbdSettings = data;
+    have_bmsparam = true;
+    bmsparam_ms = millis();
+    json_BmsParam(bmsparam_json, sizeof(bmsparam_json));
+    slog(bmsparam_json);
+    static char compact[512];   // the MQTT buffer is 512 bytes: levels and current limits only
+    BmsParam::writeJson(compact, sizeof(compact), true, 0, jbdSettings, false);
+    publish_retained(MQTT_TOPIC "/json/BmsParam", compact);
+    static char line[1024];
+    if (BmsParam::influxLine(line, sizeof(line), (const char *)jbdHardware.id, VERSION, WiFi.getHostname(), data)) {
+        postInflux(line);
+    }
+}
+
 // Read the settings and publish them. false with a reason in text if not possible.
 bool read_bms_params(const char *&text) {
     text = "BMS settings read";
@@ -1193,18 +1210,7 @@ bool read_bms_params(const char *&text) {
         return false;
     }
 
-    jbdSettings = data;
-    have_bmsparam = true;
-    bmsparam_ms = millis();
-    json_BmsParam(bmsparam_json, sizeof(bmsparam_json));
-    slog(bmsparam_json);
-    static char compact[512];   // the MQTT buffer is 512 bytes: levels and current limits only
-    BmsParam::writeJson(compact, sizeof(compact), true, 0, jbdSettings, false);
-    publish_retained(MQTT_TOPIC "/json/BmsParam", compact);
-    static char line[1024];
-    if (BmsParam::influxLine(line, sizeof(line), (const char *)jbdHardware.id, VERSION, WiFi.getHostname(), data)) {
-        postInflux(line);
-    }
+    publish_bms_params(data);
     return true;
 }
 
@@ -1362,6 +1368,99 @@ uint16_t prot_min_cell_mv() {
         if (!lo || v < lo) lo = v;
     }
     return lo;
+}
+
+// ---- Changing the BMS under voltage protection (POST /api/bmsset, admin login; BmsWrite.h, docs/spec-protection.md)
+// The pack is only protected as well as the BMS cut-off is high: the stock cell level of the island's BMS
+// (2.2 V) is far below the cliff of the weakest cell. Only the six under voltage values of BmsWrite::Request can
+// be changed; JbdBms::setSettings() reads everything, writes only what differs, reads each value back, saves only
+// when all of them are right and reads again from a fresh factory session.
+
+struct BmsSetCtx {
+    const BmsWrite::Request *req;
+    const char *error;            // why the request does not fit the settings the BMS has right now
+    JbdBms::Settings_t before;    // what the BMS had, as read in the session that writes
+};
+
+bool bms_set_edit(const JbdBms::Settings_t &cur, JbdBms::Settings_t &want, void *ctx) {
+    BmsSetCtx *c = (BmsSetCtx *)ctx;
+    c->before = cur;
+    c->error = BmsWrite::apply(cur, want, *c->req);
+    return c->error == nullptr;
+}
+
+static char bms_set_text[220];
+static char bms_set_changes[600];
+
+// Returns the HTTP status; the reason in bms_set_text, the changes as JSON array in bms_set_changes.
+// dryRun: only check the request against the last read settings, no access to the BMS.
+// confirm: needed when the lowest cell is already below the new cut-off (the BMS cuts the discharge FET at once).
+int write_bms_params(const BmsWrite::Request &req, bool dryRun, bool confirm) {
+    strcpy(bms_set_changes, "[]");
+    auto fail = [](int code, const char *text) { snprintf(bms_set_text, sizeof(bms_set_text), "%s", text); return code; };
+
+    if (!req.any()) return fail(400, "No setting given");
+    if (!jbdHardware.id[0]) return fail(503, "BMS not seen yet");
+    if (!have_bmsparam) return fail(409, "Read the BMS settings first (POST /api/bmsparam)");
+
+    JbdBms::Settings_t want;
+    const char *bad = BmsWrite::apply(jbdSettings, want, req);
+    if (bad) return fail(422, bad);
+    BmsWrite::Change ch[8];
+    size_t n = BmsWrite::changes(jbdSettings, want, ch, 8);
+    BmsWrite::writeChangesJson(bms_set_changes, sizeof(bms_set_changes), ch, n);
+    if (dryRun) return fail(200, n ? "Dry run: valid, nothing written" : "Dry run: the BMS already has these values");
+
+    uint32_t now = millis();
+    if (bmsparam_try_ms && now - bmsparam_try_ms < 30000) return fail(429, "Wait 30 s between BMS settings accesses");
+    if (!prot_bms_fresh()) return fail(503, "BMS data is stale");
+    uint16_t lowest = prot_min_cell_mv();
+    if (n && lowest && want.cellUvp > lowest && !confirm) {
+        snprintf(bms_set_text, sizeof(bms_set_text),
+            "The lowest cell (%u mV) is below the new cellUvp (%u mV): the BMS would cut the discharge FET at once. "
+            "Repeat with confirm=1 if that is what you want", lowest, want.cellUvp);
+        return 409;
+    }
+
+    bmsparam_try_ms = now ? now : 1;
+    char what[300];
+    BmsWrite::writeChangesText(what, sizeof(what), ch, n);
+    snprintf(bms_set_text, sizeof(bms_set_text), "Writing BMS settings (factory mode): %s", what);
+    slog(bms_set_text, LOG_NOTICE);
+
+    BmsSetCtx ctx = { &req, nullptr, {0} };
+    JbdBms::Settings_t result = {0};
+    JbdBms::setresult_t rc = jbdbms.setSettings(bms_set_edit, &ctx, &result);
+    if (jbdbms.inFactory()) {
+        slog("BMS did not confirm leaving factory mode, retrying", LOG_ERR);   // see handle_bms_factory_guard()
+    }
+
+    switch (rc) {
+    case JbdBms::SET_OK: {
+        n = BmsWrite::changes(ctx.before, result, ch, 8);
+        BmsWrite::writeChangesJson(bms_set_changes, sizeof(bms_set_changes), ch, n);
+        BmsWrite::writeChangesText(what, sizeof(what), ch, n);
+        publish_bms_params(result);
+        snprintf(bms_set_text, sizeof(bms_set_text), "BMS settings written and read back: %s", what);
+        slog(bms_set_text, LOG_NOTICE);
+        return 200;
+    }
+    case JbdBms::SET_NOCHANGE:
+        publish_bms_params(ctx.before);   // what the BMS has now
+        return fail(200, "Nothing to change: the BMS already has these values");
+    case JbdBms::SET_ABORTED:
+        return fail(422, ctx.error ? ctx.error : "Request refused");
+    case JbdBms::SET_REFUSED:
+        return fail(500, "Refused: a register that is not an under voltage limit would change");
+    case JbdBms::SET_VERIFY_ERROR:
+        have_bmsparam = false;            // do not rely on what we knew
+        slog("BMS settings: a value did not read back as written", LOG_ERR);
+        return fail(503, "A value did not read back as written. Nothing was saved, or the saved value is wrong: read the settings (POST /api/bmsparam)");
+    default:
+        have_bmsparam = false;
+        slog("BMS settings: a command failed or the save was not confirmed", LOG_ERR);
+        return fail(503, "A BMS command failed or the save was not confirmed. The BMS keeps its old values unless the save went through: read the settings (POST /api/bmsparam)");
+    }
 }
 
 // One line per event: who (source) did what (action) and why. source: software, charger, bms, web, mqtt, button
@@ -1904,6 +2003,9 @@ void handle_protection_sleep() {
         announced_ms = 0;
         return;
     }
+    // Never sleep while the BMS may still be in factory mode (what it protects there is undocumented):
+    // handle_bms_factory_guard() keeps asking it to leave, the sleep waits for that
+    if (jbdbms.inFactory()) return;
     uint32_t now = millis();
     if (now < PROT_AWAKE_S * 1000UL) return;
     if (!announced_ms) {
@@ -2199,6 +2301,46 @@ void setup_webserver() {
         json_BmsParam(bmsparam_json, sizeof(bmsparam_json));
         String out = String("{\"ok\":") + (ok ? "true" : "false") + ",\"msg\":\"" + esc + "\",\"params\":" + bmsparam_json + "}";
         send_json(ok ? 200 : 503, out.c_str());
+    });
+
+    // Change the BMS under voltage protection (admin login). Form fields, volts as typed: cellUvp, cellUvpRelease,
+    // cellUvpHigh, packUvp, packUvpRelease; cellUvpDelay (seconds); dryRun=1 only checks; confirm=1 when the lowest
+    // cell is below the new cellUvp. Needs a settings read first (POST /api/bmsparam).
+    web_server.on("/api/bmsset", HTTP_POST, []() {
+        if (!admin_ok()) return;
+        static const char *const known[] = { "cellUvp", "cellUvpRelease", "cellUvpHigh", "packUvp", "packUvpRelease",
+                                             "cellUvpDelay", "dryRun", "confirm" };
+        char msg[120];
+        for (int i = 0; i < web_server.args(); i++) {
+            bool ok = false;
+            for (const char *k : known) ok = ok || web_server.argName(i) == k;
+            if (!ok) {
+                snprintf(msg, sizeof(msg), "Unknown field: %.40s", web_server.argName(i).c_str());
+                return send_result(400, false, msg, "");
+            }
+        }
+        BmsWrite::Request req;
+        auto field = [&](const char *name, long scale, long &dst) {
+            if (!web_server.hasArg(name)) return true;
+            bool ok = scale ? BmsWrite::parseScaled(web_server.arg(name).c_str(), scale, dst)
+                            : BmsWrite::parseWhole(web_server.arg(name).c_str(), dst);
+            if (!ok) snprintf(msg, sizeof(msg), "Not a valid number: %s", name);
+            return ok;
+        };
+        if (!(field("cellUvp", 1000, req.cellUvpMv) && field("cellUvpRelease", 1000, req.cellUvpReleaseMv) &&
+              field("cellUvpHigh", 1000, req.cellUvpHighMv) && field("packUvp", 100, req.packUvpCv) &&
+              field("packUvpRelease", 100, req.packUvpReleaseCv) && field("cellUvpDelay", 0, req.cellUvpDelayS))) {
+            return send_result(400, false, msg, "");
+        }
+        bool dryRun = web_server.hasArg("dryRun") && web_server.arg("dryRun") == "1";
+        bool confirm = web_server.hasArg("confirm") && web_server.arg("confirm") == "1";
+        int code = write_bms_params(req, dryRun, confirm);
+        char esc[2 * sizeof(bms_set_text)];
+        TextEscape::json(esc, sizeof(esc), bms_set_text);
+        json_BmsParam(bmsparam_json, sizeof(bmsparam_json));
+        String out = String("{\"ok\":") + (code == 200 ? "true" : "false") + ",\"msg\":\"" + esc + "\",\"dryRun\":" +
+                     (dryRun ? "true" : "false") + ",\"changes\":" + bms_set_changes + ",\"params\":" + bmsparam_json + "}";
+        send_json(code, out.c_str());
     });
 
 

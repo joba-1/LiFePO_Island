@@ -150,6 +150,33 @@ InfluxDB `BmsParam`). → `{"ok":true,"msg":"BMS settings read","params":{…as 
 503 if the BMS did not answer or answered wrongly, also if the last attempt was
 less than 30 s ago or the BMS was never seen.
 
+### `POST /api/bmsset` (admin login)
+
+Changes the BMS **under voltage protection** (5.2.0, needs `Joba_JbdBms` 2.3). Form fields, volts as typed,
+all optional but at least one: `cellUvp`, `cellUvpRelease`, `cellUvpHigh` (second, lower cell level),
+`packUvp`, `packUvpRelease`, `cellUvpDelay` (whole seconds). `dryRun=1` only checks the request against the
+last read settings (no BMS access); `confirm=1` is needed when the lowest cell is already below the new `cellUvp`
+(the BMS then cuts the discharge FET at once). Anything else is a 400 (`Unknown field`), so a typo changes nothing.
+
+Ranges ([BmsWrite.h](../include/BmsWrite.h), checked for the fields in the request): `cellUvp` 2.50 .. 3.20 V,
+`cellUvpHigh` at least 2.30 V, `packUvp` 2.50 .. 3.20 V per cell, release at most 3.40 V per cell / cell, delay
+1 .. 20 s. Relations (checked for the final values, also for fields not in the request): cell release at least
+100 mV above `cellUvp` and below the cell over voltage level, `cellUvpHigh` at least 50 mV below `cellUvp`, pack
+release at least 0.30 V above `packUvp` and not above cell count x cell release. So a new `cellUvp` always comes
+with its release.
+
+A write needs a settings read before (`POST /api/bmsparam`, 409 otherwise) and at least 30 s since the last
+BMS settings access (429). In factory mode (several seconds, the device does not answer meanwhile) the library
+reads everything, writes only the registers that differ, reads each back, saves only if all are right and reads
+again from a fresh factory session; any error leaves the session **without saving**.
+→ `{"ok":true,"msg":"BMS settings written and read back: cellUvp 2.200 -> 2.950 V, ...","dryRun":false,
+"changes":[{"name":"cellUvp","unit":"V","from":2.200,"to":2.950},...],"params":{…as above…}}`.
+Codes: 200 (also "nothing to change" and a valid dry run), 400 (bad field or number), 409 (no read yet, or `confirm`
+missing), 422 (range or relation), 429 (too soon), 503 (BMS not seen, data stale, a command failed, a value did not
+read back, or the save was not confirmed: the BMS keeps its old values unless the save went through, read the
+settings to check). After an error the stored read is discarded, so the next write needs a new read. Every change is
+logged (syslog NOTICE: before and after) and published like a read (MQTT `json/BmsParam`, InfluxDB `BmsParam`).
+
 ### `GET /api/idleoff` (no login), `POST /api/idleoff` (admin login)
 
 Idle switch-off (spec-protection.md): `{"thresholdW":15,"minutes":30,"windowS":640,"meanW":6.3}`.

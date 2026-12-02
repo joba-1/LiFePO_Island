@@ -170,7 +170,11 @@ back at the release (seen on the bench).
   based and will come early in the morning (charging voltage); this software keeps the load off until 30 %.
 * **BMS:** its cell under-voltage level is about 2.5 V (December 2024 data), far too low for a **larger inverter
   that hangs directly behind the BMS and is cut only by the BMS**. Read the real values with *Read from BMS* and
-  raise cell UVP to about 2.9-3.0 V (release about 3.1 V) with the BMS app. Check the BMS rating (35 A = about
+  raise cell UVP to about 2.9-3.0 V (release about 3.1-3.2 V) with the BMS app, or since 5.2.0 with
+  `POST /api/bmsset` (read first with `POST /api/bmsparam`; dry run with `dryRun=1`). The island's values read on
+  2026-11-15 were 2.2 V cut-off / 2.6 V release; on 2026-12-01 the BMS cut the discharge FET (fault "cell block under
+  voltage"), most likely at that level (cell 4 probably fell to ~2.2 V under the inverter's 1.1 A while the ESP slept, so
+  the minimum was not recorded; at rest it recovered to 2.55 V, and the FET came back at 2.6 V). Check the BMS rating (35 A = about
   450 W at 12.8 V) against the inverter.
 * **Inverter:** this software switches only the charger's load output. An inverter behind the BMS is cut only by
   the BMS, or by this software's discharge FET action at `critical`, which is **off on the island**
