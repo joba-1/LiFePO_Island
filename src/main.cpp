@@ -1265,6 +1265,9 @@ void device_text(char *dst, size_t cap, const void *src, size_t len) {
 #ifndef PROT_AWAKE_S
     #define PROT_AWAKE_S 180        // stay awake this long after a wake-up (web, OTA, data) before sleeping again
 #endif
+#ifndef PROT_AWAKE_POWERON_S
+    #define PROT_AWAKE_POWERON_S 1800   // ... after power on or reset button: someone is at the device, time to look and change things
+#endif
 
 static Protection::Config protection_config() {
     Protection::Config c;
@@ -2007,7 +2010,10 @@ void handle_protection_sleep() {
     // handle_bms_factory_guard() keeps asking it to leave, the sleep waits for that
     if (jbdbms.inFactory()) return;
     uint32_t now = millis();
-    if (now < PROT_AWAKE_S * 1000UL) return;
+    // Power on or reset button (not a software reset, not a wake-up from sleep, not a brown-out): stay awake longer
+    static const uint32_t awake_s = (esp_reset_reason() == ESP_RST_POWERON || esp_reset_reason() == ESP_RST_EXT)
+        ? PROT_AWAKE_POWERON_S : PROT_AWAKE_S;
+    if (now < awake_s * 1000UL) return;
     if (!announced_ms) {
         char why[110];
         snprintf(why, sizeof(why), "level %s: awake %lu s, asleep %lu min, then another look at the battery",

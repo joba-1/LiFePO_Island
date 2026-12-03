@@ -156,7 +156,7 @@ low-light MPPT would add only 4-8 days; the idle draw is the lever.
 
 ## Deep sleep
 
-Awake `PROT_AWAKE_S` (180 s) after every wake-up, then the sleep is announced (event, MQTT, InfluxDB), taken 15 s
+Awake `PROT_AWAKE_S` (180 s) after every wake-up, but `PROT_AWAKE_POWERON_S` (30 min) after power on or the reset button (reset reasons power-on and external; software resets, wake-ups from sleep and brown-outs keep the short time, so a flapping supply does not keep the ESP awake), regardless of the battery level, so there is time to look and change things at the device, then the sleep is announced (event, MQTT, InfluxDB), taken 15 s
 later, and the timer wakes the ESP again. Over-the-air updates only work in the awake window. The charger and the
 BMS keep running; the charger's load switch keeps its state. After a wake-up the restored level holds for one
 debounce period (a minute) even if the sun has charged the pack meanwhile: the load may be forced off once and comes
