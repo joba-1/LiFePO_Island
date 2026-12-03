@@ -174,12 +174,12 @@ back at the release (seen on the bench).
   `POST /api/bmsset` (read first with `POST /api/bmsparam`; dry run with `dryRun=1`). The island's values read on
   2026-11-15 were 2.2 V cut-off / 2.6 V release; on 2026-12-01 the BMS cut the discharge FET (fault "cell block under
   voltage"), most likely at that level (cell 4 probably fell to ~2.2 V under the inverter's 1.1 A while the ESP slept, so
-  the minimum was not recorded; at rest it recovered to 2.55 V, and the FET came back at 2.6 V). Check the BMS rating (35 A = about
+  the minimum was not recorded; at rest it recovered to 2.55 V, and the FET came back at 2.6 V). **Set on 2026-12-03** (5.3.0 on the island, pack 13.0 V, cells 3.25 V): cell cut-off 2.95 V, release 3.20 V, second level 2.80 V, pack cut-off 11.60 V, release 12.60 V, delay 3 s; the save (`0x2828`) went through and the fresh read afterwards showed the new values. Check the BMS rating (35 A = about
   450 W at 12.8 V) against the inverter.
 * **Inverter:** this software switches only the charger's load output. An inverter behind the BMS is cut only by
   the BMS, or by this software's discharge FET action at `critical`, which is **off on the island**
-  (`PROT_ENFORCE_FET=0`). Until the wiring is verified and the BMS cell UVP is raised, nothing in 5.0 keeps the
-  inverter from draining the pack to the BMS's 2.5 V.
+  (`PROT_ENFORCE_FET=0`). The BMS cell UVP was raised to 2.95 V on 2026-12-03, so the BMS now cuts the inverter there (the wiring of the always-on
+  path is still unverified).
 * **Always-on consumers:** charger and ESP seem to be wired past the BMS discharge FET. They must stay powered so the
   sun can restart the charger. The long sleep at `critical` only saves the ESP's share; the charger's own draw goes
   on, so in a long enough dark period the cells still reach the damaging range (December 2024: 1.2-1.4 V). Only

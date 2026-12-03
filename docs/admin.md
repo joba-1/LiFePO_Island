@@ -63,8 +63,9 @@ curl -u admin:$PW -H 'Origin: http://nat2:8080' -X POST http://nat2:8080/api/bms
 
 Do it with the pack above the new cut-off, otherwise the BMS cuts the discharge FET at once. The charger's own
 supply and the ESP are not behind that FET (observed 2026-12-02: the ESP stayed up with the FET off).
-**First use on the real BMS:** the save command (`0x2828`) and the RAM semantics of register writes come from the
-bms-tools register map and have only been tested against a fake BMS. Try `dryRun=1`, then a small change (the
+**First use on the real BMS (done 2026-12-03 on the island):** the save command (`0x2828`) and the RAM semantics of register writes come from the
+bms-tools register map. On the island all six values were written at once (dry run first) and the fresh read after the save showed them; surviving a BMS reset (pack disconnected
+for a minute) is not yet seen. On another BMS try `dryRun=1`, then a small change (the
 delay, `cellUvpDelay=3`), read again with `POST /api/bmsparam` and once more after a BMS reset (pack disconnected
 for a minute) before relying on it.
 
